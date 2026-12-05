@@ -8,7 +8,102 @@ jobs:
     runs-on: ubuntu-22.04
 
     steps:
-      - name: Baixar código-fonte e submódulos
-        uses: actions/checkout@v4
+      - name: Checkout do projeto e submódulos
+        uses: actions/checkout@v6
         with:
           submodules: recursive
+
+      - name: Instalar dependências Linux
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y $(cat .github/workflows/apt-deps.txt) libzip-dev zipcmp zipmerge ziptool file ninja-build
+
+      - name: Compilar SDL para gerar o arquivo de suporte
+        run: |
+          wget https://github.com/libsdl-org/SDL/releases/download/release-2.28.5/SDL2-2.28.5.tar.gz
+          tar -xzf SDL2-2.28.5.tar.gz
+          cd SDL2-2.28.5
+          ./configure --enable-hidapi-libusb
+          make -j2
+          sudo make install
+          sudo cp -av /usr/local/lib/libSDL* /lib/x86_64-linux-gnu/
+
+      - name: Instalar tinyxml2
+        run: |
+          wget https://github.com/leethomason/tinyxml2/archive/refs/tags/10.0.0.tar.gz
+          tar -xzf 10.0.0.tar.gz
+          cd tinyxml2-10.0.0
+          mkdir build
+          cd build
+          cmake ..
+          make -j2
+          sudo make install
+
+      - name: Gerar arquivo 2ship.o2r
+        run: |
+          cmake -S . -B build-cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-cmake --target Generate2ShipOtr -j2
+
+      - name: Copiar arquivo de suporte
+        run: |
+          test -f 2ship.o2r
+          mkdir -p Android/app/src/main/assets
+          cp 2ship.o2r Android/app/src/main/assets/2ship.o2r
+          ls -lh Android/app/src/main/assets/2ship.o2r
+
+      - name: Configurar Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Configurar Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Instalar NDK e CMake Android
+        run: |
+          yes | sdkmanager "platforms;android-33" "build-tools;33.0.2" "ndk;26.0.10792818" "cmake;3.30.3"
+
+      - name: Instalar dependências vcpkg ARMv7
+        env:
+          VCPKG_ROOT: ${{ github.workspace }}/build/vcpkg
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/26.0.10792818"
+          export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
+
+          git clone https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT" --depth 1
+          git -C "$VCPKG_ROOT" fetch --depth 1 origin a073c28e52d920cb2465a17512324b3b6684d03a
+          git -C "$VCPKG_ROOT" checkout --detach a073c28e52d920cb2465a17512324b3b6684d03a
+
+          "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+
+          "$VCPKG_ROOT/vcpkg" install \
+            --triplet arm-neon-android \
+            zlib libpng libogg libvorbis opus opusfile
+
+      - name: Verificar ABI configurada
+        run: |
+          grep -n "abiFilters" Android/app/build.gradle
+          grep -n "armeabi-v7a" Android/app/build.gradle
+
+      - name: Compilar APK ARMv7
+        working-directory: Android
+        env:
+          VCPKG_ROOT: ${{ github.workspace }}/build/vcpkg
+        run: |
+          ./gradlew :app:assembleRelease --no-daemon
+
+      - name: Verificar APK
+        run: |
+          APK="Android/app/build/outputs/apk/release/app-release.apk"
+          test -s "$APK"
+          ls -lh "$APK"
+          unzip -l "$APK" | grep 'lib/armeabi-v7a/lib2ship.so'
+
+      - name: Disponibilizar APK para download
+        uses: actions/upload-artifact@v7
+        with:
+          name: 2Ship-Android-ARMv7-Galaxy-J5
+          path: Android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 14
