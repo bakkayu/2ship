@@ -1,0 +1,14 @@
+name: 2Ship Android ARMv7
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Baixar código-fonte e submódulos
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
