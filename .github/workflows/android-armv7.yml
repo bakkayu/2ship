@@ -2,106 +2,149 @@ name: 2Ship Android ARMv7
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - release/android-armv7
+    paths:
+      - '.github/workflows/android-armv7.yml'
+
+permissions:
+  contents: read
 
 jobs:
-  build:
-    runs-on: ubuntu-22.04
-
+  build-android:
+    runs-on: ubuntu-latest
     steps:
-      - name: Checkout do projeto e submódulos
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v6
         with:
+          repository: linkzenic/2ship2harkinian-Ports
+          ref: f4c9201910b7ea2504cf4fbfc0d69a35dc6874c7
+          fetch-depth: 0
           submodules: recursive
+          persist-credentials: false
 
-      - name: Instalar dependências Linux
+      - name: Configure ARMv7 ABI
+        run: |
+          test "$(grep -c "^ *abiFilters 'arm64-v8a'" Android/app/build.gradle)" = 1
+          sed -i "s/abiFilters 'arm64-v8a'/abiFilters 'armeabi-v7a'/" Android/app/build.gradle
+          grep -n "abiFilters 'armeabi-v7a'" Android/app/build.gradle
+
+      - name: Check renderer and crash-report regressions
+        run: |
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Ilibultraship/include tests/color-combiner-key.cpp -o /tmp/color-combiner-key-test
+          /tmp/color-combiner-key-test
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Ilibultraship/include tests/crash-frame-walker.cpp -o /tmp/crash-frame-walker-test
+          /tmp/crash-frame-walker-test
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Ilibultraship/include tests/texture-budget.cpp -o /tmp/texture-budget-test
+          /tmp/texture-budget-test
+
+      - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y $(cat .github/workflows/apt-deps.txt) libzip-dev zipcmp zipmerge ziptool file ninja-build
+          sudo apt-get install -y $(cat .github/workflows/apt-deps.txt) libzip-dev zipcmp zipmerge ziptool file
 
-      - name: Compilar SDL para gerar o arquivo de suporte
+      - name: Install latest SDL
         run: |
-          wget https://github.com/libsdl-org/SDL/releases/download/release-2.28.5/SDL2-2.28.5.tar.gz
-          tar -xzf SDL2-2.28.5.tar.gz
+          export PATH="/usr/lib/ccache:/usr/local/opt/ccache/libexec:$PATH"
+          if [ ! -d "SDL2-2.28.5" ]; then
+            wget https://github.com/libsdl-org/SDL/releases/download/release-2.28.5/SDL2-2.28.5.tar.gz
+            tar -xzf SDL2-2.28.5.tar.gz
+          fi
           cd SDL2-2.28.5
           ./configure --enable-hidapi-libusb
-          make -j2
+          make -j 10
           sudo make install
           sudo cp -av /usr/local/lib/libSDL* /lib/x86_64-linux-gnu/
 
-      - name: Instalar tinyxml2
+      - name: Install latest tinyxml2
         run: |
-          wget https://github.com/leethomason/tinyxml2/archive/refs/tags/10.0.0.tar.gz
-          tar -xzf 10.0.0.tar.gz
+          sudo apt-get remove -y libtinyxml2-dev
+          export PATH="/usr/lib/ccache:/usr/local/opt/ccache/libexec:$PATH"
+          if [ ! -d "tinyxml2-10.0.0" ]; then
+            wget https://github.com/leethomason/tinyxml2/archive/refs/tags/10.0.0.tar.gz
+            tar -xzf 10.0.0.tar.gz
+          fi
           cd tinyxml2-10.0.0
-          mkdir build
+          mkdir -p build
           cd build
           cmake ..
-          make -j2
+          make
           sudo make install
 
-      - name: Gerar arquivo 2ship.o2r
+      - name: Generate bundled support archive
         run: |
-          cmake -S . -B build-cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-cmake --target Generate2ShipOtr -j2
+          export PATH="/usr/lib/ccache:/usr/local/opt/ccache/libexec:$PATH"
+          cmake --no-warn-unused-cli -H. -Bbuild-cmake -GNinja -DCMAKE_BUILD_TYPE:STRING=Release
+          cmake --build build-cmake --config Release --target Generate2ShipOtr -j3
 
-      - name: Copiar arquivo de suporte
+      - name: Bundle generated support archive
         run: |
-          test -f 2ship.o2r
+          support_archive=""
+          for candidate in 2ship.o2r build-cmake/mm/2ship.o2r build-cmake/2ship.o2r; do
+            if [ -f "$candidate" ]; then
+              support_archive="$candidate"
+              break
+            fi
+          done
+          if [ -z "$support_archive" ]; then
+            echo "Generated 2ship.o2r support archive was not found."
+            find . -name '2ship.o2r' -print
+            exit 1
+          fi
           mkdir -p Android/app/src/main/assets
-          cp 2ship.o2r Android/app/src/main/assets/2ship.o2r
+          cp "$support_archive" Android/app/src/main/assets/2ship.o2r
           ls -lh Android/app/src/main/assets/2ship.o2r
 
-      - name: Configurar Java
-        uses: actions/setup-java@v5
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Configurar Android SDK
-        uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v3
 
-      - name: Instalar NDK e CMake Android
+      - name: Install Android build tools
         run: |
-          yes | sdkmanager "platforms;android-33" "build-tools;33.0.2" "ndk;26.0.10792818" "cmake;3.30.3"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-33" "build-tools;33.0.2" "ndk;26.0.10792818" "cmake;3.30.3"
 
-      - name: Instalar dependências vcpkg ARMv7
+      - name: Check touch layout and bindings
+        run: |
+          javac -d "$RUNNER_TEMP" Android/app/src/main/java/com/twoshipfork/mm/{TouchBindings,TouchLayout}.java tests/android_touch_hud/TouchLayoutCheck.java
+          java -cp "$RUNNER_TEMP" com.twoshipfork.mm.TouchLayoutCheck
+
+      - name: Install Android vcpkg dependencies
         env:
           VCPKG_ROOT: ${{ github.workspace }}/build/vcpkg
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/26.0.10792818"
           export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
-
-          git clone https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT" --depth 1
+          mkdir -p build
+          if [ ! -d "$VCPKG_ROOT" ]; then
+            git clone https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT" --depth 1
+          fi
           git -C "$VCPKG_ROOT" fetch --depth 1 origin a073c28e52d920cb2465a17512324b3b6684d03a
           git -C "$VCPKG_ROOT" checkout --detach a073c28e52d920cb2465a17512324b3b6684d03a
+          "$VCPKG_ROOT/bootstrap-vcpkg.sh"
+          "$VCPKG_ROOT/vcpkg" install --triplet arm-neon-android zlib libpng libogg libvorbis opus opusfile
 
-          "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
-
-          "$VCPKG_ROOT/vcpkg" install \
-            --triplet arm-neon-android \
-            zlib libpng libogg libvorbis opus opusfile
-
-      - name: Verificar ABI configurada
-        run: |
-          grep -n "abiFilters" Android/app/build.gradle
-          grep -n "armeabi-v7a" Android/app/build.gradle
-
-      - name: Compilar APK ARMv7
+      - name: Build ARMv7 APK
         working-directory: Android
         env:
           VCPKG_ROOT: ${{ github.workspace }}/build/vcpkg
         run: |
-          ./gradlew :app:assembleRelease --no-daemon
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease --no-daemon -PtwoShipApplicationId=com.twoshipfork.mm.armv7 '-PtwoShipAppLabel=2 Ship ARMv7'
 
-      - name: Verificar APK
+      - name: Verify APK native ABI
         run: |
-          APK="Android/app/build/outputs/apk/release/app-release.apk"
+          APK=Android/app/build/outputs/apk/release/app-release.apk
           test -s "$APK"
-          ls -lh "$APK"
-          unzip -l "$APK" | grep 'lib/armeabi-v7a/lib2ship.so'
+          unzip -p "$APK" lib/armeabi-v7a/lib2ship.so > "$RUNNER_TEMP/lib2ship.so"
+          readelf -h "$RUNNER_TEMP/lib2ship.so"
+          readelf -h "$RUNNER_TEMP/lib2ship.so" | grep -E 'Class:.*ELF32'
+          readelf -h "$RUNNER_TEMP/lib2ship.so" | grep -E 'Machine:.*ARM'
+          unzip -Z1 "$APK" | grep '^lib/'
 
-      - name: Disponibilizar APK para download
-        uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7
         with:
           name: 2Ship-Android-ARMv7-Galaxy-J5
           path: Android/app/build/outputs/apk/release/app-release.apk
