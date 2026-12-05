@@ -29,6 +29,20 @@ jobs:
           sed -i "s/abiFilters 'arm64-v8a'/abiFilters 'armeabi-v7a'/" Android/app/build.gradle
           grep -n "abiFilters 'armeabi-v7a'" Android/app/build.gradle
 
+      - name: Make NEON mixer compatible with ARMv7
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("mm/2s2h/mixer.c")
+          s = p.read_text()
+          replacements = [["            int16x8_t outLoVec2 = vcombine_s16(outLoVec, outLoVec);\n",""],["            int16x8_t inLoVec2 = vcombine_s16(inLoVec, inLoVec);\n",""],["vmull_high_n_s16(outVec, 0x7FFF)","vmull_n_s16(vget_high_s16(outVec), 0x7FFF)"],["vmull_high_n_s16(outLoVec2, 0x7FFF)","vmull_n_s16(outLoVec, 0x7FFF)"],["vmull_high_s16(inLoVec2, gainVec)","vmull_s16(inLoVec, vget_low_s16(gainVec))"],["vmull_high_s16(inVec, gainVec)","vmull_s16(vget_high_s16(inVec), vget_high_s16(gainVec))"]]
+          for old, new in replacements:
+              assert s.count(old) == 1, f"Unexpected mixer source: {old}"
+              s = s.replace(old, new)
+          p.write_text(s)
+          PY
+          git diff -- mm/2s2h/mixer.c
+
       - name: Check renderer and crash-report regressions
         run: |
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Ilibultraship/include tests/color-combiner-key.cpp -o /tmp/color-combiner-key-test
