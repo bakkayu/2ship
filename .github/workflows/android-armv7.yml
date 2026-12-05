@@ -100,11 +100,17 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - uses: android-actions/setup-android@v3
-
-      - name: Install Android build tools
+      - name: Install Android build tools with preinstalled SDK
+        shell: bash
         run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-33" "build-tools;33.0.2" "ndk;26.0.10792818" "cmake;3.30.3"
+          SDK_MANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDK_MANAGER"
+          "$SDK_MANAGER" --version
+          # Avoid a false failure when yes receives SIGPIPE after sdkmanager exits.
+          (set +o pipefail; yes | "$SDK_MANAGER" --sdk_root="$ANDROID_HOME" "platforms;android-33" "build-tools;33.0.2" "ndk;26.0.10792818" "cmake;3.30.3")
+          test -f "$ANDROID_HOME/ndk/26.0.10792818/source.properties"
+          test -x "$ANDROID_HOME/cmake/3.30.3/bin/cmake"
+          test -f "$ANDROID_HOME/platforms/android-33/android.jar"
 
       - name: Check touch layout and bindings
         run: |
